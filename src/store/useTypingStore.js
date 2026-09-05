@@ -1,50 +1,93 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { defaultBooks, chunkTextIntoPages } from '../utils/defaultBooks'
+import { defaultBooks, chunkTextIntoPages, normalizeBookText } from '../utils/defaultBooks'
+import { soundFX } from '../utils/soundEffects'
 
 export const useTypingStore = create(
   persist(
     (set, get) => ({
-      // Theme Configuration
+      // Theme Configuration ('carbon' | 'glassmorphism' | 'nord' | 'cyberpunk' | 'matrix' | 'sepia' | 'midnight')
       theme: 'carbon',
       setTheme: (theme) => {
         set({ theme });
-        document.body.setAttribute('data-theme', theme);
+        if (typeof document !== 'undefined') {
+          document.body.setAttribute('data-theme', theme);
+        }
+      },
+
+      // Typography & Readability
+      fontFamily: 'serif', // 'serif' | 'sans' | 'mono'
+      setFontFamily: (fontFamily) => set({ fontFamily }),
+
+      fontSize: 'lg', // 'sm' | 'base' | 'lg' | 'xl'
+      setFontSize: (fontSize) => set({ fontSize }),
+
+      lineHeight: 'relaxed', // 'normal' | 'relaxed' | 'loose'
+      setLineHeight: (lineHeight) => set({ lineHeight }),
+
+      // Zen / Focus Mode Settings
+      zenMode: false,
+      toggleZenMode: () => set((state) => ({ zenMode: !state.zenMode })),
+      setZenMode: (zenMode) => set({ zenMode }),
+
+      showLiveWpm: true,
+      setShowLiveWpm: (showLiveWpm) => set({ showLiveWpm }),
+
+      showLiveAccuracy: true,
+      setShowLiveAccuracy: (showLiveAccuracy) => set({ showLiveAccuracy }),
+
+      showTimer: true,
+      setShowTimer: (showTimer) => set({ showTimer }),
+
+      // Sound Effects
+      soundEnabled: true,
+      setSoundEnabled: (soundEnabled) => {
+        soundFX.setEnabled(soundEnabled);
+        set({ soundEnabled });
+      },
+      soundVolume: 0.35,
+      setSoundVolume: (soundVolume) => {
+        soundFX.setVolume(soundVolume);
+        set({ soundVolume });
       },
 
       // Typing Mode Configurations
-      mode: 'time', // 'time' | 'words' | 'book' | 'custom'
+      mode: 'book', // 'time' | 'words' | 'book' | 'custom'
       setMode: (mode) => set({ mode }),
       
-      timeLimit: 30, // 15 | 30 | 60 | 120
+      timeLimit: 0, // 0 = Untimed / Free Practice; 15 | 30 | 60 | 120
       setTimeLimit: (timeLimit) => set({ timeLimit }),
       
-      wordLimit: 25, // 10 | 25 | 50 | 100
+      wordLimit: 50, // 10 | 25 | 50 | 100
       setWordLimit: (wordLimit) => set({ wordLimit }),
 
       // Book Typing / Reading Mode State
       books: defaultBooks.map(book => {
-        // Prepare preloaded books by chunking their chapters
         const fullText = book.chapters.map(c => c.content).join("\n\n");
         return {
           id: book.id,
           title: book.title,
           author: book.author || 'Unknown',
-          pages: chunkTextIntoPages(fullText),
+          rawContent: fullText,
+          chunkMode: 'paragraphs',
+          pages: chunkTextIntoPages(fullText, 'paragraphs'),
           currentPage: 0
         };
       }),
-      currentBookId: 'alice-wonderland',
+      currentBookId: 'letter-mcgeorge',
       
       setCurrentBook: (id) => set({ currentBookId: id }),
       
-      addBook: (title, author, content) => {
+      addBook: (title, author, content, chunkMode = 'paragraphs') => {
         const id = `book-${Date.now()}`;
-        const pages = chunkTextIntoPages(content);
+        const cleanContent = normalizeBookText(content);
+        const pages = chunkTextIntoPages(cleanContent, chunkMode);
         const newBook = {
           id,
           title,
           author: author || 'Self Upload',
+          rawContent: cleanContent,
+          chunkMode,
           pages,
           currentPage: 0
         };
@@ -54,6 +97,22 @@ export const useTypingStore = create(
           currentBookId: id,
           mode: 'book'
         }));
+      },
+
+      rechunkBook: (bookId, chunkMode) => {
+        set((state) => {
+          const book = state.books.find(b => b.id === bookId);
+          if (!book) return {};
+          const content = book.rawContent || (book.pages ? book.pages.join('\n\n') : '');
+          const newPages = chunkTextIntoPages(content, chunkMode);
+          return {
+            books: state.books.map(b => 
+              b.id === bookId 
+                ? { ...b, chunkMode, pages: newPages, currentPage: 0 }
+                : b
+            )
+          };
+        });
       },
       
       updateBookProgress: (bookId, pageIndex) => {
@@ -82,12 +141,12 @@ export const useTypingStore = create(
         {
           id: 'js-dev',
           title: 'JavaScript Development',
-          words: 'const let function async await promise react return import class'
+          words: 'const let function async await promise react return import class export default'
         },
         {
           id: 'html-css',
           title: 'HTML & CSS Essentials',
-          words: 'div flex grid class styles transition animation hover margin padding background color font border radius outline shadow transition filter blur scale translate skew rotate'
+          words: 'div flex grid class styles transition animation hover margin padding background color font border radius outline shadow'
         }
       ],
       selectedCollectionId: 'js-dev',
@@ -136,9 +195,18 @@ export const useTypingStore = create(
       clearHistory: () => set({ statsHistory: [] }),
     }),
     {
-      name: 'youtype-storage', // localStorage key
+      name: 'youtype-storage-v2', // version bump for clean schema
       partialize: (state) => ({
         theme: state.theme,
+        fontFamily: state.fontFamily,
+        fontSize: state.fontSize,
+        lineHeight: state.lineHeight,
+        zenMode: state.zenMode,
+        showLiveWpm: state.showLiveWpm,
+        showLiveAccuracy: state.showLiveAccuracy,
+        showTimer: state.showTimer,
+        soundEnabled: state.soundEnabled,
+        soundVolume: state.soundVolume,
         mode: state.mode,
         timeLimit: state.timeLimit,
         wordLimit: state.wordLimit,

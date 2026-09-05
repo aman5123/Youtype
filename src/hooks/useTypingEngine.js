@@ -1,11 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { calculateStats } from '../utils/statsCalculator';
+import { soundFX } from '../utils/soundEffects';
 
 export function useTypingEngine({
   targetText,
   mode,
-  timeLimit,
-  wordLimit,
+  timeLimit = 0,
+  wordLimit = 50,
   onComplete
 }) {
   const [inputVal, setInputVal] = useState('');
@@ -16,31 +17,71 @@ export function useTypingEngine({
   const [isRunning, setIsRunning] = useState(false);
   const [isCompleted, setIsCompleted] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
-  const [timeLeft, setTimeLeft] = useState(timeLimit);
+  const [timeLeft, setTimeLeft] = useState(timeLimit > 0 ? timeLimit : 0);
   const [keypressCount, setKeypressCount] = useState(0);
   const [errorCount, setErrorCount] = useState(0);
   const [secondLogs, setSecondLogs] = useState([]); // Array of { second, wpm, rawWpm }
   
+  // Parsed structure: paragraphs and flat words with paragraph boundary metadata
+  const [structure, setStructure] = useState({
+    paragraphs: [],
+    flatWords: [],
+    wordMeta: []
+  });
+
   // Refs
-  const targetWords = useRef(targetText.split(/\s+/));
   const timerRef = useRef(null);
   const startTimeRef = useRef(null);
   const rawKeypressesRef = useRef(0);
   const errorsRef = useRef(0);
-  const correctCharsRef = useRef(0);
   const elapsedTimeRef = useRef(0);
-  const timeLeftRef = useRef(timeLimit);
+  const timeLeftRef = useRef(timeLimit > 0 ? timeLimit : 0);
   
-  // Re-sync target words when targetText changes
+  // Parse target text into paragraphs and words
   useEffect(() => {
-    targetWords.current = targetText.split(/\s+/).filter(w => w.length > 0);
+    const rawParagraphs = (targetText || '')
+      .split(/\n\s*\n/)
+      .map(p => p.trim())
+      .filter(p => p.length > 0);
+
+    const parsedParagraphs = rawParagraphs.length > 0
+      ? rawParagraphs.map(p => p.split(/\s+/).filter(w => w.length > 0))
+      : [['']];
+
+    const flatWords = [];
+    const wordMeta = [];
+    let globalIdx = 0;
+
+    parsedParagraphs.forEach((paraWords, pIdx) => {
+      paraWords.forEach((word, wIdx) => {
+        flatWords.push(word);
+        wordMeta.push({
+          globalIndex: globalIdx,
+          paraIndex: pIdx,
+          isParaStart: wIdx === 0,
+          isParaEnd: wIdx === paraWords.length - 1
+        });
+        globalIdx++;
+      });
+    });
+
+    setStructure({
+      paragraphs: parsedParagraphs,
+      flatWords,
+      wordMeta
+    });
+
     resetEngine();
   }, [targetText]);
 
   // Adjust time left when timeLimit changes
   useEffect(() => {
-    if (mode === 'time') {
+    if (mode === 'time' && timeLimit > 0) {
       setTimeLeft(timeLimit);
+      timeLeftRef.current = timeLimit;
+    } else {
+      setTimeLeft(0);
+      timeLeftRef.current = 0;
     }
   }, [timeLimit, mode]);
 
@@ -56,16 +97,15 @@ export function useTypingEngine({
     setIsRunning(false);
     setIsCompleted(false);
     setElapsedTime(0);
-    setTimeLeft(mode === 'time' ? timeLimit : 0);
+    setTimeLeft(mode === 'time' && timeLimit > 0 ? timeLimit : 0);
     setKeypressCount(0);
     setErrorCount(0);
     setSecondLogs([]);
     
     rawKeypressesRef.current = 0;
     errorsRef.current = 0;
-    correctCharsRef.current = 0;
     elapsedTimeRef.current = 0;
-    timeLeftRef.current = mode === 'time' ? timeLimit : 0;
+    timeLeftRef.current = mode === 'time' && timeLimit > 0 ? timeLimit : 0;
   }, [mode, timeLimit]);
 
   // Ends the typing session and packages statistics
@@ -74,10 +114,12 @@ export function useTypingEngine({
     setIsRunning(false);
     setIsCompleted(true);
     
+    soundFX.playCompletionChime();
+
     // Count exact correct characters across all typed words
     let totalCorrectChars = 0;
     typedWords.forEach((typedWord, wIdx) => {
-      const targetWord = targetWords.current[wIdx] || '';
+      const targetWord = structure.flatWords[wIdx] || '';
       for (let cIdx = 0; cIdx < typedWord.length; cIdx++) {
         if (cIdx < targetWord.length && typedWord[cIdx] === targetWord[cIdx]) {
           totalCorrectChars++;
@@ -85,7 +127,8 @@ export function useTypingEngine({
       }
     });
 
-    const sessionDuration = mode === 'time' ? timeLimit - timeLeft : elapsedTime;
+    const isTimedMode = mode === 'time' && timeLimit > 0;
+    const sessionDuration = isTimedMode ? timeLimit - timeLeft : (elapsedTime || 1);
     const finalStats = calculateStats(
       totalCorrectChars,
       rawKeypressesRef.current,
@@ -104,16 +147,20 @@ export function useTypingEngine({
         secondLogs
       });
     }
-  }, [typedWords, timeLeft, elapsedTime, timeLimit, mode, secondLogs, onComplete]);
+  }, [typedWords, structure.flatWords, timeLeft, elapsedTime, timeLimit, mode, secondLogs, onComplete]);
 
   // Keep refs of values needed in the interval to avoid restarting it on every state change
   const typedWordsRef = useRef(typedWords);
   const finishSessionRef = useRef(finishSession);
+  const flatWordsRef = useRef(structure.flatWords);
 
-  // Keep the refs updated
   useEffect(() => {
     typedWordsRef.current = typedWords;
   }, [typedWords]);
+
+  useEffect(() => {
+    flatWordsRef.current = structure.flatWords;
+  }, [structure.flatWords]);
 
   useEffect(() => {
     finishSessionRef.current = finishSession;
@@ -131,17 +178,15 @@ export function useTypingEngine({
   useEffect(() => {
     if (isRunning) {
       timerRef.current = setInterval(() => {
-        // Calculate new values
         const newElapsed = elapsedTimeRef.current + 1;
-        const newTimeLeft = mode === 'time' ? Math.max(0, timeLeftRef.current - 1) : 0;
+        const isTimed = mode === 'time' && timeLimit > 0;
+        const newTimeLeft = isTimed ? Math.max(0, timeLeftRef.current - 1) : 0;
 
-        // 1. Update elapsedTime state
         setElapsedTime(newElapsed);
         
-        // Compute correct characters so far
         let currentCorrect = 0;
         typedWordsRef.current.forEach((typedWord, wIdx) => {
-          const targetWord = targetWords.current[wIdx] || '';
+          const targetWord = flatWordsRef.current[wIdx] || '';
           for (let cIdx = 0; cIdx < typedWord.length; cIdx++) {
             if (cIdx < targetWord.length && typedWord[cIdx] === targetWord[cIdx]) {
               currentCorrect++;
@@ -156,7 +201,6 @@ export function useTypingEngine({
           errorsRef.current
         );
 
-        // 2. Update second logs
         setSecondLogs((logs) => [
           ...logs,
           {
@@ -167,8 +211,7 @@ export function useTypingEngine({
           }
         ]);
 
-        // 3. Update timeLeft state & end session if time is up
-        if (mode === 'time') {
+        if (isTimed) {
           setTimeLeft(newTimeLeft);
           if (newTimeLeft <= 0) {
             clearInterval(timerRef.current);
@@ -181,7 +224,25 @@ export function useTypingEngine({
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [isRunning, mode]);
+  }, [isRunning, mode, timeLimit]);
+
+  // Move to the next word or complete session
+  const advanceToNextWord = (currentTypedWord) => {
+    const newTypedWords = [...typedWords];
+    newTypedWords[currentWordIndex] = currentTypedWord;
+    
+    // Check if we are at the very last word
+    if (currentWordIndex === structure.flatWords.length - 1) {
+      setTypedWords(newTypedWords);
+      setInputVal('');
+      finishSession();
+    } else {
+      newTypedWords.push('');
+      setTypedWords(newTypedWords);
+      setCurrentWordIndex((idx) => idx + 1);
+      setInputVal('');
+    }
+  };
 
   // Handle typing input
   const handleInputChange = (e) => {
@@ -195,15 +256,18 @@ export function useTypingEngine({
       startTimeRef.current = Date.now();
     }
 
+    soundFX.playKeyClick();
+
     setKeypressCount((prev) => {
       const next = prev + 1;
       rawKeypressesRef.current = next;
       return next;
     });
 
-    // Check if new keypress is a typo
-    const targetWord = targetWords.current[currentWordIndex] || '';
+    const targetWord = structure.flatWords[currentWordIndex] || '';
     const currentTypedLength = value.length;
+
+    // Check if new keypress is a typo
     if (currentTypedLength > inputVal.length) {
       const typedChar = value[currentTypedLength - 1];
       const targetChar = targetWord[currentTypedLength - 1];
@@ -223,21 +287,7 @@ export function useTypingEngine({
       if (value.trim() === '') {
         return;
       }
-      
-      const newTypedWords = [...typedWords];
-      newTypedWords[currentWordIndex] = value.trim();
-      
-      // If we are at the last word, finish session on space!
-      if (currentWordIndex === targetWords.current.length - 1) {
-        setTypedWords(newTypedWords);
-        setInputVal('');
-        finishSession();
-      } else {
-        newTypedWords.push('');
-        setTypedWords(newTypedWords);
-        setCurrentWordIndex((idx) => idx + 1);
-        setInputVal('');
-      }
+      advanceToNextWord(value.trim());
     } else {
       // Normal typing inside current word
       const newTypedWords = [...typedWords];
@@ -245,25 +295,37 @@ export function useTypingEngine({
       setTypedWords(newTypedWords);
       setInputVal(value);
 
-      // In Word/Book/Custom mode, check if we finished the very last character of the last word
-      const isLastWord = currentWordIndex === targetWords.current.length - 1;
+      // In untimed / book mode, check if we finished the very last character of the last word
+      const isLastWord = currentWordIndex === structure.flatWords.length - 1;
       const isWordFinished = value === targetWord;
-      if (isLastWord && isWordFinished && (mode !== 'time')) {
+      const isTimedMode = mode === 'time' && timeLimit > 0;
+      if (isLastWord && isWordFinished && !isTimedMode) {
         finishSession();
       }
     }
   };
 
-  // Handle special keystrokes (like Backspace to previous word)
+  // Handle special keystrokes (like Backspace to previous word or Enter to complete paragraph)
   const handleKeyDown = (e) => {
     if (isCompleted) return;
 
+    // Enter key: naturally completes the current word and advances paragraph if at paragraph end
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (inputVal.trim().length > 0) {
+        soundFX.playKeyClick();
+        advanceToNextWord(inputVal.trim());
+      }
+      return;
+    }
+
+    // Backspace at empty input moves to previous word
     if (e.key === 'Backspace' && inputVal === '' && currentWordIndex > 0) {
       e.preventDefault();
-      // Step back to previous word
+      soundFX.playKeyClick();
       const prevWordVal = typedWords[currentWordIndex - 1];
       const newTypedWords = [...typedWords];
-      newTypedWords.pop(); // Remove the empty active word
+      newTypedWords.pop();
       
       setTypedWords(newTypedWords);
       setCurrentWordIndex((idx) => idx - 1);
@@ -274,7 +336,7 @@ export function useTypingEngine({
   // Real-time metrics
   let totalCorrectChars = 0;
   typedWords.forEach((typedWord, wIdx) => {
-    const targetWord = targetWords.current[wIdx] || '';
+    const targetWord = structure.flatWords[wIdx] || '';
     for (let cIdx = 0; cIdx < typedWord.length; cIdx++) {
       if (cIdx < targetWord.length && typedWord[cIdx] === targetWord[cIdx]) {
         totalCorrectChars++;
@@ -282,7 +344,8 @@ export function useTypingEngine({
     }
   });
 
-  const activeDuration = mode === 'time' ? timeLimit - timeLeft : elapsedTime;
+  const isTimedMode = mode === 'time' && timeLimit > 0;
+  const activeDuration = isTimedMode ? timeLimit - timeLeft : (elapsedTime || 1);
   const currentLiveStats = calculateStats(
     totalCorrectChars,
     keypressCount,
@@ -291,7 +354,9 @@ export function useTypingEngine({
   );
 
   return {
-    targetWords: targetWords.current,
+    targetWords: structure.flatWords,
+    paragraphs: structure.paragraphs,
+    wordMeta: structure.wordMeta,
     typedWords,
     currentWordIndex,
     inputVal,
