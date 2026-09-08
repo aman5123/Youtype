@@ -1,4 +1,4 @@
-# YouType ⚡
+# YouType 
 
 A premium, highly interactive, and beautiful web-based typing speed application built for keyboard enthusiasts. Track, log, and visualize your typing progression with real-time telemetric stats, customizable theme modes, and custom uploadable books!
 
