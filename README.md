@@ -64,6 +64,8 @@ Make sure you have **Node.js** (v18.0+) installed on your machine.
    ```
 
 ---
+** screen shots**
+<img width="932" height="967" alt="image" src="https://github.com/user-attachments/assets/6ea7ffaf-5428-4331-a2d3-d6bd2f70742e" />
 
 ## 📖 Keyboard Shortcuts
 
